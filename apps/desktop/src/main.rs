@@ -7,7 +7,14 @@ mod tests;
 mod view;
 
 use gpui_kit::{prelude::*, *};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use component::input::{InputEvent, InputState};
 use device::Device;
@@ -24,10 +31,10 @@ fn main() {
                 .add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
                     "../assets/geist-pixel-square.ttf"
                 ))]);
-            let bounds = Bounds::centered(None, size(px(780.), px(550.)), cx);
+            let bounds = Bounds::centered(None, default_size(), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(480.), px(360.))),
+                window_min_size: Some(compact_size()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Skiet".into()),
                     ..Default::default()
@@ -81,18 +88,40 @@ enum Page {
     Files(Option<Device>),
 }
 
+fn default_size() -> Size<Pixels> {
+    size(px(780.), px(550.))
+}
+
+fn compact_size() -> Size<Pixels> {
+    size(px(480.), px(224.))
+}
+
+#[derive(Default)]
+struct Checks {
+    total: usize,
+    done: usize,
+    queued: Vec<PathBuf>,
+}
+
+impl Checks {
+    fn is_active(&self) -> bool {
+        self.total > 0
+    }
+}
+
 struct Desktop {
     page: Page,
     name: Entity<InputState>,
     saving: bool,
     save_error: Option<device::Error>,
     selection: Selection,
-    queued: Vec<PathBuf>,
-    checking: bool,
+    checks: Checks,
+    full_size: Option<Size<Pixels>>,
     picking: bool,
     picker_error: bool,
     dark: Option<bool>,
     skipped: bool,
+    reviewed_skips: usize,
     cursor: usize,
     scroll: UniformListScrollHandle,
     list_focus: FocusHandle,
@@ -100,9 +129,29 @@ struct Desktop {
 }
 
 impl Desktop {
+    fn is_compact(&self, window: &Window) -> bool {
+        matches!(self.page, Page::Files(_)) && window.viewport_size().height < px(340.)
+    }
+
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let choose_focus = cx.focus_handle().tab_stop(true);
         window.focus(&choose_focus, cx);
+        let mut last_size = window.viewport_size();
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let size = window.viewport_size();
+            if size == last_size {
+                return;
+            }
+            last_size = size;
+            // A manual resize can hide the focused list or navigation button.
+            if this.is_compact(window) {
+                window.focus(&this.choose_focus, cx);
+            } else if this.list_focus.is_focused(window) && this.count() > 0 {
+                this.scroll
+                    .scroll_to_item(this.cursor, ScrollStrategy::Nearest);
+            }
+        })
+        .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
             if this.dark.is_none() {
                 component::Theme::sync_system_appearance(Some(window), cx);
@@ -132,12 +181,13 @@ impl Desktop {
             saving: false,
             save_error: None,
             selection: Selection::default(),
-            queued: Vec::new(),
-            checking: false,
+            checks: Checks::default(),
+            full_size: None,
             picking: false,
             picker_error: false,
             dark: None,
             skipped: false,
+            reviewed_skips: 0,
             cursor: 0,
             scroll: UniformListScrollHandle::new(),
             list_focus: cx.focus_handle().tab_stop(true),
@@ -178,32 +228,64 @@ impl Desktop {
             return;
         }
         self.picker_error = false;
-        if self.checking {
-            self.queued.extend(paths);
+        let busy = self.checks.is_active();
+        self.checks.total += paths.len();
+        cx.notify();
+        if busy {
+            self.checks.queued.extend(paths);
             return;
         }
-        self.selection.skipped.clear();
+        // Keep earlier failures until the user has opened their list.
+        self.selection.skipped.drain(..self.reviewed_skips);
+        self.reviewed_skips = 0;
         if self.skipped {
             self.show_list(false);
         }
-        self.checking = true;
-        cx.notify();
         self.check_batch(paths, cx);
     }
 
     fn check_batch(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let task = cx.background_spawn(async move { selection::inspect(paths) });
+        // A slow drive can stall between any two files. Count each result,
+        // but refresh the window at most twenty times a second.
+        let done = Arc::new(AtomicUsize::new(self.checks.done));
+        let progress = done.clone();
+        let updates = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let count = progress.load(Ordering::Relaxed);
+                if this
+                    .update(cx, |this, cx| {
+                        if this.checks.done != count {
+                            this.checks.done = count;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
+        let task = cx.background_spawn(async move {
+            selection::inspect(paths, || {
+                done.fetch_add(1, Ordering::Relaxed);
+            })
+        });
         cx.spawn(async move |this, cx| {
             let files = task.await;
+            drop(updates);
             let _ = this.update(cx, |this, cx| {
+                this.checks.done = this.checks.total - this.checks.queued.len();
                 this.selection.add(files);
-                if this.queued.is_empty() {
-                    this.checking = false;
+                if this.checks.queued.is_empty() {
+                    this.checks = Checks::default();
                     if this.selection.files.is_empty() {
                         this.show_list(true);
                     }
                 } else {
-                    let queued = std::mem::take(&mut this.queued);
+                    let queued = std::mem::take(&mut this.checks.queued);
                     this.check_batch(queued, cx);
                 }
                 cx.notify();

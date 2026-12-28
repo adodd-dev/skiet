@@ -15,7 +15,7 @@ pub struct File {
 pub type Batch = Vec<Result<File, (PathBuf, &'static str)>>;
 
 // Only this step touches the disk. Run it off the window thread.
-pub fn inspect(paths: Vec<PathBuf>) -> Batch {
+pub fn inspect(paths: Vec<PathBuf>, mut checked: impl FnMut()) -> Batch {
     paths
         .into_iter()
         .map(|path| {
@@ -51,6 +51,7 @@ pub fn inspect(paths: Vec<PathBuf>) -> Batch {
                 canonical,
             })
         })
+        .inspect(|_| checked())
         .collect()
 }
 
@@ -93,6 +94,27 @@ pub fn size_label(bytes: u128) -> String {
 mod tests {
     use super::*;
     use std::fs;
+
+    fn inspect(paths: Vec<PathBuf>) -> Batch {
+        super::inspect(paths, || {})
+    }
+
+    #[test]
+    fn reports_each_result_before_opening_the_next_path() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let next = dir.path().join("next");
+        let mut done = 0;
+        let batch = super::inspect(vec![dir.path().into(), next.clone()], || {
+            done += 1;
+            if done == 1 {
+                fs::write(&next, b"ready").unwrap();
+            }
+        });
+        assert_eq!(done, 2);
+        assert!(batch[0].is_err());
+        assert!(batch[1].is_ok());
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]
