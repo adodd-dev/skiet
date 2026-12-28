@@ -7,7 +7,14 @@ mod tests;
 mod view;
 
 use gpui_kit::{prelude::*, *};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use component::input::{InputEvent, InputState};
 use device::Device;
@@ -96,6 +103,12 @@ struct Checks {
     queued: Vec<PathBuf>,
 }
 
+impl Checks {
+    fn is_active(&self) -> bool {
+        self.total > 0
+    }
+}
+
 struct Desktop {
     page: Page,
     name: Entity<InputState>,
@@ -108,6 +121,7 @@ struct Desktop {
     picker_error: bool,
     dark: Option<bool>,
     skipped: bool,
+    reviewed_skips: usize,
     cursor: usize,
     scroll: UniformListScrollHandle,
     list_focus: FocusHandle,
@@ -173,6 +187,7 @@ impl Desktop {
             picker_error: false,
             dark: None,
             skipped: false,
+            reviewed_skips: 0,
             cursor: 0,
             scroll: UniformListScrollHandle::new(),
             list_focus: cx.focus_handle().tab_stop(true),
@@ -213,14 +228,16 @@ impl Desktop {
             return;
         }
         self.picker_error = false;
-        let busy = self.checks.total > 0;
+        let busy = self.checks.is_active();
         self.checks.total += paths.len();
         cx.notify();
         if busy {
             self.checks.queued.extend(paths);
             return;
         }
-        self.selection.skipped.clear();
+        // Keep earlier failures until the user has opened their list.
+        self.selection.skipped.drain(..self.reviewed_skips);
+        self.reviewed_skips = 0;
         if self.skipped {
             self.show_list(false);
         }
@@ -228,29 +245,39 @@ impl Desktop {
     }
 
     fn check_batch(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            // Report progress between groups. Merge once per drop so duplicate
-            // detection doesn't rebuild its index for every group.
-            let mut files = Vec::with_capacity(paths.len());
-            let mut paths = paths.into_iter();
-            while paths.len() > 0 {
-                let group = paths.by_ref().take(128).collect();
-                let checked = cx
-                    .background_spawn(async move { selection::inspect(group) })
+        // A slow drive can stall between any two files. Count each result,
+        // but refresh the window at most twenty times a second.
+        let done = Arc::new(AtomicUsize::new(self.checks.done));
+        let progress = done.clone();
+        let updates = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
                     .await;
-                let count = checked.len();
-                files.extend(checked);
+                let count = progress.load(Ordering::Relaxed);
                 if this
                     .update(cx, |this, cx| {
-                        this.checks.done += count;
-                        cx.notify();
+                        if this.checks.done != count {
+                            this.checks.done = count;
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
                     return;
                 }
             }
+        });
+        let task = cx.background_spawn(async move {
+            selection::inspect(paths, || {
+                done.fetch_add(1, Ordering::Relaxed);
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let files = task.await;
+            drop(updates);
             let _ = this.update(cx, |this, cx| {
+                this.checks.done = this.checks.total - this.checks.queued.len();
                 this.selection.add(files);
                 if this.checks.queued.is_empty() {
                     this.checks = Checks::default();

@@ -180,6 +180,37 @@ fn checks_include_queued_paths_and_keep_skip_reasons(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn compact_details_include_the_full_name_and_unreviewed_skips(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "A long file name that gets shortened to fit the compact view.txt";
+    let file = dir.path().join(name);
+    let other = dir.path().join("other");
+    std::fs::write(&file, b"notes").unwrap();
+    std::fs::write(&other, b"notes").unwrap();
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(crate::compact_size(), |window, cx| {
+        let view = cx.new(|cx| Desktop::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    for batch in [vec![file.clone(), file], vec![other]] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("choose", cx);
+        })
+        .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(batch));
+        cx.run_until_parked();
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("skipped").label(), Some("Review 1 skipped"));
+        let expected = format!("{name} and 1 more");
+        assert_eq!(window.find("file-detail").value(), Some(expected.as_str()));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn compact_view_keeps_the_selection_and_restores_the_original_size(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("report.txt");
@@ -203,6 +234,10 @@ fn compact_view_keeps_the_selection_and_restores_the_original_size(cx: &mut Test
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("compact").label(), Some("Expand window"));
+        assert_eq!(
+            window.find("file-detail").value(),
+            Some("Files stay on this computer.")
+        );
         window.click("choose", cx);
     })
     .unwrap();

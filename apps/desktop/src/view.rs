@@ -120,7 +120,7 @@ impl Desktop {
     }
 
     fn choose_button(&self, colors: Palette, cx: &Context<Self>) -> Button {
-        let empty = self.selection.files.is_empty() && self.checks.total == 0;
+        let empty = self.selection.files.is_empty() && !self.checks.is_active();
         let label = if empty { "Choose files" } else { "Add files" };
         let shortcut = if cx.platform_info().is_mac() {
             "Cmd+O"
@@ -311,7 +311,7 @@ impl Desktop {
 
     fn file_overview(&self, colors: Palette, cx: &Context<Self>) -> impl IntoElement {
         let count = self.selection.files.len();
-        let title = if self.checks.total > 0 {
+        let title = if self.checks.is_active() {
             "Checking files"
         } else if count > 0 {
             "Selected files"
@@ -345,7 +345,7 @@ impl Desktop {
                     )
                     .child(self.choose_button(colors, cx)),
             )
-            .when(self.checks.total == 0 && !self.picker_error, |panel| {
+            .when(!self.checks.is_active() && !self.picker_error, |panel| {
                 let detail = if let Some(file) = self.selection.files.first() {
                     file.path
                         .file_name()
@@ -357,8 +357,17 @@ impl Desktop {
                 } else {
                     "Review skipped files to see why.".to_owned()
                 };
+                let extra = (count > 1).then(|| format!("and {} more", count - 1));
+                let accessible = match &extra {
+                    Some(more) => format!("{detail} {more}"),
+                    None => detail.clone(),
+                };
                 panel.child(
                     div()
+                        .id("file-detail")
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_value(accessible)
                         .text_color(colors.muted)
                         .flex()
                         .gap_2()
@@ -369,12 +378,8 @@ impl Desktop {
                                 .text_ellipsis_middle()
                                 .child(detail),
                         )
-                        .when(count > 1, |line| {
-                            line.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .child(format!("and {} more", count - 1)),
-                            )
+                        .when_some(extra, |line, more| {
+                            line.child(div().flex_shrink_0().child(more))
                         }),
                 )
             })
@@ -438,7 +443,7 @@ impl Desktop {
     fn footer(&self, compact: bool, colors: Palette, cx: &Context<Self>) -> impl IntoElement {
         let count = self.selection.files.len();
         let summary = match count {
-            0 if self.checks.total > 0 => "Files stay on this computer.".to_owned(),
+            0 if self.checks.is_active() => "Files stay on this computer.".to_owned(),
             0 => "No files selected".to_owned(),
             1 => format!("1 file, {}", size_label(self.selection.total())),
             _ => format!("{count} files, {}", size_label(self.selection.total())),
@@ -503,6 +508,7 @@ impl Desktop {
                         .label(action)
                         .tab_stop(true)
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            this.reviewed_skips = this.selection.skipped.len();
                             if compact {
                                 this.show_list(true);
                                 this.resize_files(true, window, cx);
@@ -641,27 +647,27 @@ impl Render for Desktop {
         if !matches!(self.page, Page::Files(_)) {
             return root.child(self.setup(colors, window, cx));
         }
-        let busy_or_error = self.checks.total > 0 || self.picker_error;
+        let busy_or_error = self.checks.is_active() || self.picker_error;
         let content = if compact || (self.count() == 0 && busy_or_error) {
             self.file_overview(colors, cx).into_any_element()
         } else if self.count() == 0 {
-            let compact = window.viewport_size().height < px(440.);
+            let tight_spacing = window.viewport_size().height < px(440.);
             let hint = "Check names and sizes. Files stay on this computer.";
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .m(if compact { px(12.) } else { px(24.) })
+                .m(if tight_spacing { px(12.) } else { px(24.) })
                 .rounded(px(14.))
                 .border_1()
                 .border_dashed()
                 .border_color(colors.muted.opacity(0.55))
                 .items_center()
                 .justify_center()
-                .gap(if compact { px(8.) } else { px(14.) })
+                .gap(if tight_spacing { px(8.) } else { px(14.) })
                 .child(symbol(
                     icons::TRAY,
-                    if compact { 28. } else { 40. },
+                    if tight_spacing { 28. } else { 40. },
                     colors.ink,
                 ))
                 .child(heading("Drop files here"))
@@ -692,7 +698,7 @@ impl Render for Desktop {
             this.enqueue(paths.paths().to_vec(), cx)
         }))
         .child(content)
-        .when(self.checks.total > 0, |el| {
+        .when(self.checks.is_active(), |el| {
             el.child(self.check_progress(colors))
         })
         .when(self.picker_error, |el| {
