@@ -150,6 +150,130 @@ fn a_mixed_drop_separates_skipped_paths_from_the_total(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn checks_include_queued_paths_and_keep_skip_reasons(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, b"notes").unwrap();
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(480.), px(360.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut desktop = Desktop::new(window, cx);
+            desktop.enqueue(vec![file.clone(); 300], cx);
+            desktop.enqueue(vec![dir.path().join("missing")], cx);
+            desktop
+        });
+        Root::new(view, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("check-count").value(), Some("0 of 301 checked"));
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_all("check-count").is_empty());
+        assert_eq!(window.find("summary").label(), Some("1 file, 5 B"));
+        assert_eq!(window.find("skipped").label(), Some("Review 300 skipped"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn compact_view_keeps_the_selection_and_restores_the_original_size(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("report.txt");
+    std::fs::write(&file, b"notes").unwrap();
+    let original = size(px(706.), px(510.));
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(original, |window, cx| {
+        let view = cx.new(|cx| Desktop::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    let small = cx
+        .update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("compact").label(), Some("Compact view"));
+            window.click("compact", cx);
+            window.bounds().size
+        })
+        .unwrap();
+    assert!(small.height < px(360.));
+    cx.simulate_window_resize(handle.into(), small);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compact").label(), Some("Expand window"));
+        window.click("choose", cx);
+    })
+    .unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone(), file.clone()]));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("summary").label(), Some("1 file, 5 B"));
+        assert_eq!(window.find("skipped").label(), Some("Review 1 skipped"));
+        window.press("escape", cx);
+        assert_eq!(window.bounds().size, original);
+    })
+    .unwrap();
+    cx.simulate_window_resize(handle.into(), original);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("remove-0").label(),
+            Some("Remove report.txt from the list")
+        );
+        window.click("skipped", cx);
+        assert_eq!(window.find("skipped").label(), Some("Back to selection"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn shrinking_a_focused_list_keeps_escape_and_review_working(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("brief.txt");
+    std::fs::write(&file, b"notes").unwrap();
+    cx.update(gpui_kit::init);
+    let normal = size(px(780.), px(550.));
+    let handle = cx.open_window(normal, |window, cx| {
+        let view = cx.new(|cx| {
+            let mut desktop = Desktop::new(window, cx);
+            desktop.enqueue(vec![file.clone(), file], cx);
+            desktop
+        });
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("tab", cx);
+        window.press("end", cx);
+    })
+    .unwrap();
+    cx.simulate_window_resize(handle.into(), crate::compact_size());
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        assert_eq!(window.bounds().size, normal);
+    })
+    .unwrap();
+    cx.simulate_window_resize(handle.into(), crate::compact_size());
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("skipped", cx);
+        assert_eq!(window.bounds().size, normal);
+    })
+    .unwrap();
+    cx.simulate_window_resize(handle.into(), normal);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("title").label(), Some("Skipped files"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn setup_previews_the_trimmed_name_while_typing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let device = crate::device::test_device(dir.path());

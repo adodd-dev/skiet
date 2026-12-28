@@ -18,6 +18,9 @@ pub(super) const SUN: &str = icon!(
 pub(super) const MOON: &str = icon!("M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z");
 pub(super) const TRAY: &str = icon!("M3 15v4q0 2 2 2h14q2 0 2-2v-4 M12 3v12 M7 10l5 5 5-5");
 pub(super) const CLOSE: &str = icon!("M6 6l12 12 M18 6 6 18");
+pub(super) const COMPACT: &str =
+    icon!("M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Z M11 11h8v6h-8Z");
+pub(super) const EXPAND: &str = icon!("M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6");
 pub(super) const ARROW: &str = icon!("M4 12h16 M14 6l6 6-6 6");
 pub(super) const MONITOR: &str =
     icon!("M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2Z M12 17v4 M8 21h8");

@@ -5,7 +5,7 @@ use gpui_kit::{
     *,
 };
 
-use crate::{Desktop, Page, selection::size_label};
+use crate::{Desktop, Page, compact_size, selection::size_label};
 use std::path::MAIN_SEPARATOR;
 
 mod icons;
@@ -20,6 +20,7 @@ struct Palette {
     muted: Hsla,
     line: Hsla,
     subtle: Hsla,
+    accent: Hsla,
 }
 
 impl Palette {
@@ -31,6 +32,7 @@ impl Palette {
             muted: tone(0x465161, 0xc1c9d5),
             line: tone(0xdfe3e9, 0x343c4a),
             subtle: tone(0xf5f6f8, 0x202631),
+            accent: tone(0x5145bc, 0xb4abff),
         }
     }
 }
@@ -118,11 +120,8 @@ impl Desktop {
     }
 
     fn choose_button(&self, colors: Palette, cx: &Context<Self>) -> Button {
-        let label = if self.selection.files.is_empty() {
-            "Choose files"
-        } else {
-            "Add files"
-        };
+        let empty = self.selection.files.is_empty() && self.checks.total == 0;
+        let label = if empty { "Choose files" } else { "Add files" };
         let shortcut = if cx.platform_info().is_mac() {
             "Cmd+O"
         } else {
@@ -130,7 +129,7 @@ impl Desktop {
         };
         Self::primary("choose", label, colors, cx)
             .tooltip(format!("{label} ({shortcut})"))
-            .when(self.selection.files.is_empty(), |button| {
+            .when(empty, |button| {
                 button.child(
                     div()
                         .id("shortcut")
@@ -292,15 +291,160 @@ impl Desktop {
                 .vertical_scrollbar(&self.scroll))
     }
 
-    fn footer(&self, colors: Palette, cx: &Context<Self>) -> impl IntoElement {
+    fn resize_files(&mut self, expand: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if expand {
+            window.resize(self.full_size.take().unwrap_or_else(crate::default_size));
+        } else {
+            self.full_size = Some(window.viewport_size());
+            window.resize(compact_size());
+        }
+        window.focus(
+            if expand && self.count() > 0 {
+                &self.list_focus
+            } else {
+                &self.choose_focus
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn file_overview(&self, colors: Palette, cx: &Context<Self>) -> impl IntoElement {
+        let count = self.selection.files.len();
+        let title = if self.checks.total > 0 {
+            "Checking files"
+        } else if count > 0 {
+            "Selected files"
+        } else if !self.selection.skipped.is_empty() {
+            "No files added"
+        } else {
+            "Drop files here"
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .justify_center()
+            .px_6()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("compact-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(title)
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(self.choose_button(colors, cx)),
+            )
+            .when(self.checks.total == 0 && !self.picker_error, |panel| {
+                let detail = if let Some(file) = self.selection.files.first() {
+                    file.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                } else if self.selection.skipped.is_empty() {
+                    "Files stay on this computer.".to_owned()
+                } else {
+                    "Review skipped files to see why.".to_owned()
+                };
+                panel.child(
+                    div()
+                        .text_color(colors.muted)
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .child(detail),
+                        )
+                        .when(count > 1, |line| {
+                            line.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(format!("and {} more", count - 1)),
+                            )
+                        }),
+                )
+            })
+    }
+
+    fn check_progress(&self, colors: Palette) -> impl IntoElement {
+        let done = self.checks.done;
+        let total = self.checks.total;
+        let label = format!("{done} of {total} checked");
+        let percent = done * 100 / total;
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .px_6()
+            .py(if self.picker_error { px(2.) } else { px(8.) })
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("check-count")
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_value(label.clone())
+                            .child(label),
+                    )
+                    .child(format!("{percent}%")),
+            )
+            .child(
+                base::Progress::new("check-progress")
+                    .value(percent as f32)
+                    .accessibility_label("Checking files")
+                    .w_full()
+                    .h(px(12.))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let step = bounds.size.width / 100.;
+                                let tick = size(step - px(1.), bounds.size.height);
+                                for i in 0..100 {
+                                    let origin = bounds.origin + point(step * i as f32, px(0.));
+                                    let color = if i < percent {
+                                        colors.accent
+                                    } else {
+                                        colors.line
+                                    };
+                                    window.paint_quad(fill(Bounds::new(origin, tick), color));
+                                }
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+    }
+
+    fn footer(&self, compact: bool, colors: Palette, cx: &Context<Self>) -> impl IntoElement {
         let count = self.selection.files.len();
         let summary = match count {
+            0 if self.checks.total > 0 => "Files stay on this computer.".to_owned(),
             0 => "No files selected".to_owned(),
             1 => format!("1 file, {}", size_label(self.selection.total())),
             _ => format!("{count} files, {}", size_label(self.selection.total())),
         };
         let skipped = self.selection.skipped.len();
-        let action = if self.skipped {
+        let action = if self.skipped && !compact {
             "Back to selection".to_string()
         } else {
             format!("Review {skipped} skipped")
@@ -358,7 +502,12 @@ impl Desktop {
                         .ghost()
                         .label(action)
                         .tab_stop(true)
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if compact {
+                                this.show_list(true);
+                                this.resize_files(true, window, cx);
+                                return;
+                            }
                             this.show_list(!this.skipped);
                             window.focus(
                                 if this.count() == 0 {
@@ -381,11 +530,12 @@ impl Render for Desktop {
         let dark = self.dark.unwrap_or(system_dark);
         let colors = Palette::new(dark);
         let mode = if dark { "Light mode" } else { "Dark mode" };
+        let compact = self.is_compact(window);
         let mut header = div()
             .flex()
             .items_center()
-            .gap_5()
-            .h(px(60.))
+            .gap_3()
+            .h(if compact { px(48.) } else { px(60.) })
             .flex_shrink_0()
             .px_6()
             .bg(rgb(0x131720))
@@ -403,7 +553,7 @@ impl Render for Desktop {
 
         let nav = div().flex().gap_2().items_center();
         match &self.page {
-            Page::Files(device) => {
+            Page::Files(device) if !compact => {
                 let label = if device.is_some() {
                     "This computer"
                 } else {
@@ -433,7 +583,31 @@ impl Render for Desktop {
             }
             _ => {}
         }
-        let header = header.child(div().flex_1()).child(
+        let mut header = header.child(div().flex_1());
+        if matches!(self.page, Page::Files(_)) && !window.is_maximized() && !window.is_fullscreen()
+        {
+            let (label, icon) = if compact {
+                ("Expand window", icons::EXPAND)
+            } else {
+                ("Compact view", icons::COMPACT)
+            };
+            header = header.child(
+                header_button("compact", cx)
+                    .accessibility_label(label)
+                    .tooltip(if compact {
+                        "Expand window (Esc)"
+                    } else {
+                        label
+                    })
+                    .size(px(36.))
+                    .p_0()
+                    .child(symbol(icon, 20., rgb(0xf5f7fa).into()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.resize_files(compact, window, cx);
+                    })),
+            );
+        }
+        let header = header.child(
             header_button("theme", cx)
                 .accessibility_label(mode)
                 .tooltip(mode)
@@ -467,7 +641,10 @@ impl Render for Desktop {
         if !matches!(self.page, Page::Files(_)) {
             return root.child(self.setup(colors, window, cx));
         }
-        let content = if self.count() == 0 {
+        let busy_or_error = self.checks.total > 0 || self.picker_error;
+        let content = if compact || (self.count() == 0 && busy_or_error) {
+            self.file_overview(colors, cx).into_any_element()
+        } else if self.count() == 0 {
             let compact = window.viewport_size().height < px(440.);
             let hint = "Check names and sizes. Files stay on this computer.";
             div()
@@ -501,17 +678,11 @@ impl Render for Desktop {
         } else {
             self.list(colors, cx).into_any_element()
         };
-        let notice = if self.picker_error {
-            Some("Could not open the file picker. Drop files here instead.")
-        } else if self.checking {
-            Some("Checking file sizes…")
-        } else {
-            None
-        };
-
-        root.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        root.on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key == "o" && ev.keystroke.modifiers.secondary(cx) {
                 this.choose(cx);
+            } else if compact && ev.keystroke.key == "escape" {
+                this.resize_files(true, window, cx);
             }
         }))
         .drag_over::<ExternalPaths>(move |s, _, _, _| {
@@ -521,19 +692,23 @@ impl Render for Desktop {
             this.enqueue(paths.paths().to_vec(), cx)
         }))
         .child(content)
-        .when_some(notice, |el, message| {
+        .when(self.checks.total > 0, |el| {
+            el.child(self.check_progress(colors))
+        })
+        .when(self.picker_error, |el| {
+            let message = "Could not open the file picker. Drop files here instead.";
             el.child(
                 div()
                     .id("notice")
                     .role(Role::Status)
                     .aria_label(message)
                     .px_6()
-                    .py_2()
+                    .py(if compact { px(3.) } else { px(8.) })
                     .text_color(colors.muted)
                     .child(message),
             )
         })
-        .child(self.footer(colors, cx))
+        .child(self.footer(compact, colors, cx))
     }
 }
 
