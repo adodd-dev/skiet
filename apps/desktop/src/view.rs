@@ -81,7 +81,8 @@ fn heading(text: &'static str) -> impl IntoElement {
 
 // Only shorten the visual label. Keep the original for hover and assistive tools.
 fn folder_label(folder: String) -> String {
-    if folder.chars().count() > 48 {
+    // Network paths need their server and share. Let the row elide the middle.
+    if !folder.starts_with(r"\\") && folder.chars().count() > 48 {
         let mut parts = folder.rsplitn(3, MAIN_SEPARATOR);
         if let (Some(leaf), Some(parent), Some(prefix)) = (parts.next(), parts.next(), parts.next())
             && let Some((root, _)) = prefix.split_once(MAIN_SEPARATOR)
@@ -228,7 +229,13 @@ impl Desktop {
                     .child(
                         div()
                             .truncate()
-                            .text_ellipsis_start()
+                            .map(|label| {
+                                if parent.starts_with(r"\\") {
+                                    label.text_ellipsis_middle()
+                                } else {
+                                    label.text_ellipsis_start()
+                                }
+                            })
                             .text_color(colors.muted)
                             .text_size(px(13.))
                             .child(if focused {
@@ -549,6 +556,14 @@ mod tests {
             folder_label(long),
             ["C:", "…", &short].join(MAIN_SEPARATOR_STR)
         );
+    }
+
+    #[test]
+    fn network_folders_keep_the_server_and_share() {
+        for server in ["office", "home"] {
+            let folder = format!(r"\\{server}\team\previous projects and archives\Design\Reports");
+            assert_eq!(folder_label(folder.clone()), folder);
+        }
     }
 
     #[test]
