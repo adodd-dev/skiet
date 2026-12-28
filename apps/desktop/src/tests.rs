@@ -14,6 +14,23 @@ fn choosing_and_removing_a_file_leaves_the_original_alone(cx: &mut TestAppContex
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        let first_mode = window.find("theme").label().unwrap().to_owned();
+        assert!(matches!(first_mode.as_str(), "Dark mode" | "Light mode"));
+        window.click("theme", cx);
+        let next_mode = if first_mode == "Dark mode" {
+            "Light mode"
+        } else {
+            "Dark mode"
+        };
+        assert_eq!(window.find("theme").label(), Some(next_mode));
+        window.click("theme", cx);
+        assert_eq!(window.find("theme").label(), Some(first_mode.as_str()));
+        let shortcut = if cx.platform_info().is_mac() {
+            "Cmd+O"
+        } else {
+            "Ctrl+O"
+        };
+        assert_eq!(window.find("shortcut").value(), Some(shortcut));
         window.click("choose", cx);
     })
     .unwrap();
@@ -26,6 +43,10 @@ fn choosing_and_removing_a_file_leaves_the_original_alone(cx: &mut TestAppContex
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("summary").label(), Some("1 file, 5 B"));
+        assert_eq!(
+            window.find("remove-0").label(),
+            Some("Remove report.txt from the list")
+        );
         window.click("remove-0", cx);
         assert_eq!(window.find("summary").label(), Some("No files selected"));
     })
@@ -124,6 +145,39 @@ fn a_mixed_drop_separates_skipped_paths_from_the_total(cx: &mut TestAppContext) 
         assert_eq!(window.find("skipped").label(), Some("Back to selection"));
         window.click("skipped", cx);
         assert_eq!(window.find("summary").label(), Some("1 file, 5 B"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn setup_previews_the_trimmed_name_while_typing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let device = crate::device::test_device(dir.path());
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(780.), px(550.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut desktop = Desktop::new(window, cx);
+            desktop.edit_device(device, window, cx);
+            desktop
+        });
+        Root::new(view, window, cx)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(
+            if cx.platform_info().is_mac() {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        );
+        window.input("  Café  ", cx);
+        assert_eq!(window.find("preview-name").value(), Some("Café"));
+        assert_eq!(
+            window.find("name-count").value(),
+            Some("4 of 32 characters")
+        );
     })
     .unwrap();
 }

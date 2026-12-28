@@ -117,11 +117,12 @@ impl Desktop {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save_device(window, cx),
                 InputEvent::Focus | InputEvent::Blur => cx.notify(),
-                InputEvent::Change if this.save_error == Some(device::Error::Name) => {
-                    this.save_error = None;
+                InputEvent::Change => {
+                    if this.save_error == Some(device::Error::Name) {
+                        this.save_error = None;
+                    }
                     cx.notify();
                 }
-                _ => {}
             },
         )
         .detach();

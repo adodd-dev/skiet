@@ -6,8 +6,12 @@ use gpui_kit::{
 };
 
 use crate::{Desktop, Page, selection::size_label};
+use std::path::MAIN_SEPARATOR;
 
+mod icons;
 mod setup;
+
+use icons::symbol;
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -31,7 +35,7 @@ impl Palette {
     }
 }
 
-fn header_button(id: &'static str, label: &'static str, cx: &Context<Desktop>) -> Button {
+fn header_button(id: &'static str, cx: &Context<Desktop>) -> Button {
     let foreground = Hsla::from(rgb(0xe2e7ef));
     let style = ButtonCustomVariant::new(cx)
         .color(rgb(0x131720).into())
@@ -41,7 +45,6 @@ fn header_button(id: &'static str, label: &'static str, cx: &Context<Desktop>) -
         .active(rgb(0x3d4757).into())
         .shadow(false);
     Button::new(id)
-        .label(label)
         .custom(style)
         .text_color(foreground)
         .rounded(px(7.))
@@ -64,35 +67,6 @@ fn current_section(title: &'static str) -> impl IntoElement {
         .child(title)
 }
 
-fn file_icon(color: Hsla, side: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let unit = bounds.size.width / 24.;
-            let at = |x: f32, y: f32| bounds.origin + point(unit * x, unit * y);
-            let mut path = PathBuilder::stroke(px(1.5));
-            path.move_to(at(5., 2.));
-            path.line_to(at(14., 2.));
-            path.line_to(at(19., 7.));
-            path.line_to(at(19., 22.));
-            path.line_to(at(5., 22.));
-            path.close();
-            path.move_to(at(14., 2.));
-            path.line_to(at(14., 7.));
-            path.line_to(at(19., 7.));
-            path.move_to(at(8., 12.));
-            path.line_to(at(16., 12.));
-            path.move_to(at(8., 16.));
-            path.line_to(at(13., 16.));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .size(px(side))
-    .flex_shrink_0()
-}
-
 fn heading(text: &'static str) -> impl IntoElement {
     div()
         .id("title")
@@ -103,6 +77,20 @@ fn heading(text: &'static str) -> impl IntoElement {
         .text_size(px(29.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text)
+}
+
+// Only shorten the visual label. Keep the original for hover and assistive tools.
+fn folder_label(folder: String) -> String {
+    if folder.chars().count() > 48 {
+        let mut parts = folder.rsplitn(3, MAIN_SEPARATOR);
+        if let (Some(leaf), Some(parent), Some(prefix)) = (parts.next(), parts.next(), parts.next())
+            && let Some((root, _)) = prefix.split_once(MAIN_SEPARATOR)
+            && !parent.is_empty()
+        {
+            return [root, "…", parent, leaf].join(std::path::MAIN_SEPARATOR_STR);
+        }
+    }
+    folder
 }
 
 impl Desktop {
@@ -134,11 +122,29 @@ impl Desktop {
         } else {
             "Add files"
         };
+        let shortcut = if cx.platform_info().is_mac() {
+            "Cmd+O"
+        } else {
+            "Ctrl+O"
+        };
         Self::primary("choose", label, colors, cx)
-            .tooltip(if cfg!(target_os = "macos") {
-                "Choose files (Cmd+O)"
-            } else {
-                "Choose files (Ctrl+O)"
+            .tooltip(format!("{label} ({shortcut})"))
+            .when(self.selection.files.is_empty(), |button| {
+                button.child(
+                    div()
+                        .id("shortcut")
+                        .role(Role::Label)
+                        .test_support()
+                        .aria_value(shortcut)
+                        .ml_1()
+                        .text_size(px(12.))
+                        .text_color(colors.paper)
+                        .border_1()
+                        .border_color(colors.paper.opacity(0.4))
+                        .rounded(px(4.))
+                        .px_1()
+                        .child(shortcut),
+                )
             })
             .track_focus(&self.choose_focus)
             .on_click(cx.listener(|this, _, _, cx| this.choose(cx)))
@@ -205,7 +211,7 @@ impl Desktop {
                     cx.notify();
                 }),
             )
-            .child(file_icon(colors.muted, 21.))
+            .child(symbol(icons::file(path), 22., colors.muted))
             .child(
                 div()
                     .flex()
@@ -225,7 +231,11 @@ impl Desktop {
                             .text_ellipsis_start()
                             .text_color(colors.muted)
                             .text_size(px(13.))
-                            .child(parent),
+                            .child(if focused {
+                                parent
+                            } else {
+                                folder_label(parent)
+                            }),
                     ),
             )
             .child(
@@ -239,7 +249,10 @@ impl Desktop {
                 row.child(
                     Button::new(SharedString::from(format!("remove-{index}")))
                         .ghost()
-                        .label("Remove")
+                        .size(px(32.))
+                        .p_0()
+                        .tooltip("Remove from list")
+                        .child(symbol(icons::CLOSE, 17., colors.muted))
                         .accessibility_label(format!("Remove {name} from the list"))
                         .tab_stop(false)
                         .on_click(
@@ -309,16 +322,24 @@ impl Desktop {
                     let name = device.display_name();
                     bar.child(
                         div()
-                            .id("local-name")
-                            .role(Role::Label)
-                            .aria_value(format!("This computer: {name}"))
-                            .test_support()
                             .ml_4()
                             .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .text_color(colors.muted)
-                            .child(name),
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(symbol(icons::MONITOR, 17., colors.muted))
+                            .child(
+                                div()
+                                    .id("local-name")
+                                    .role(Role::Label)
+                                    .aria_value(format!("This computer: {name}"))
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(14.))
+                                    .text_color(colors.muted)
+                                    .child(name),
+                            ),
                     )
                 } else {
                     bar
@@ -381,19 +402,20 @@ impl Render for Desktop {
                 } else {
                     "Retry setup"
                 };
-                let settings = header_button("device", label, cx).on_click(cx.listener(
-                    |this, _, window, cx| match &this.page {
+                let settings = header_button("device", cx)
+                    .label(label)
+                    .on_click(cx.listener(|this, _, window, cx| match &this.page {
                         Page::Files(Some(device)) => this.edit_device(device.clone(), window, cx),
                         Page::Files(None) => this.load_device(window, cx),
                         _ => {}
-                    },
-                ));
+                    }));
                 header = header.child(nav.child(current_section("Files")).child(settings));
             }
             Page::Setup(device) if device.name.is_some() => {
                 header = header.child(
                     nav.child(
-                        header_button("back", "Files", cx)
+                        header_button("back", cx)
+                            .label("Files")
                             .disabled(self.saving)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.cancel_edit(window, cx)),
@@ -404,10 +426,18 @@ impl Render for Desktop {
             }
             _ => {}
         }
-        let header = header
-            .child(div().flex_1())
-            .child(header_button("theme", mode, cx).on_click(cx.listener(
-                move |this, _, window, cx| {
+        let header = header.child(div().flex_1()).child(
+            header_button("theme", cx)
+                .accessibility_label(mode)
+                .tooltip(mode)
+                .size(px(36.))
+                .p_0()
+                .child(symbol(
+                    if dark { icons::SUN } else { icons::MOON },
+                    20.,
+                    rgb(0xf5f7fa).into(),
+                ))
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.dark = (dark == system_dark).then_some(!dark);
                     let mode = if dark {
                         ThemeMode::Light
@@ -416,8 +446,8 @@ impl Render for Desktop {
                     };
                     Theme::change(mode, Some(window), cx);
                     cx.notify();
-                },
-            )));
+                })),
+        );
         let root = div()
             .id("desktop")
             .flex()
@@ -431,19 +461,33 @@ impl Render for Desktop {
             return root.child(self.setup(colors, window, cx));
         }
         let content = if self.count() == 0 {
+            let compact = window.viewport_size().height < px(440.);
+            let hint = "Check names and sizes. Files stay on this computer.";
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
+                .m(if compact { px(12.) } else { px(24.) })
+                .rounded(px(14.))
+                .border_1()
+                .border_dashed()
+                .border_color(colors.muted.opacity(0.55))
                 .items_center()
                 .justify_center()
-                .gap_4()
-                .child(file_icon(colors.muted, 36.))
+                .gap(if compact { px(8.) } else { px(14.) })
+                .child(symbol(
+                    icons::TRAY,
+                    if compact { 28. } else { 40. },
+                    colors.ink,
+                ))
                 .child(heading("Drop files here"))
                 .child(
                     div()
                         .text_color(colors.muted)
-                        .child("Check names and sizes. Files stay on this computer."),
+                        .id("drop-hint")
+                        .role(Role::Label)
+                        .aria_value(hint)
+                        .child(hint),
                 )
                 .child(self.choose_button(colors, cx))
                 .into_any_element()
@@ -483,5 +527,38 @@ impl Render for Desktop {
             )
         })
         .child(self.footer(colors, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{folder_label, icons};
+    use std::path::{MAIN_SEPARATOR_STR, Path};
+
+    #[test]
+    fn long_folder_labels_keep_the_two_nearest_folders() {
+        let short = ["Projects", "Résumé"].join(MAIN_SEPARATOR_STR);
+        assert_eq!(folder_label(short.clone()), short);
+        let long = [
+            "C:",
+            "a long folder name that would crowd the file row",
+            &short,
+        ]
+        .join(MAIN_SEPARATOR_STR);
+        assert_eq!(
+            folder_label(long),
+            ["C:", "…", &short].join(MAIN_SEPARATOR_STR)
+        );
+    }
+
+    #[test]
+    fn file_symbols_ignore_case_and_fall_back_to_a_document() {
+        let symbol = |name: &str| icons::file(Path::new(name));
+        assert_eq!(symbol("film.MOV"), symbol("film.mp4"));
+        assert_eq!(symbol("README"), symbol("file.unknown"));
+        let symbols = ["doc.pdf", "film.mp4", "art.png", "mix.wav", "archive.zip"].map(symbol);
+        for (index, icon) in symbols.iter().enumerate() {
+            assert!(!symbols[..index].contains(icon));
+        }
     }
 }
