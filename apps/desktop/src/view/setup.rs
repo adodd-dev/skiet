@@ -1,11 +1,11 @@
-use super::{Desktop, Page, Palette, heading};
+use super::{Desktop, Page, Palette, heading, icons, symbol};
 use crate::{
     Device,
     device::{self, Error},
 };
 use gpui_kit::{
     base::Disableable,
-    component::{button::*, input::Input, scroll::ScrollableElement as _},
+    component::{ActiveTheme as _, button::*, input::Input, scroll::ScrollableElement as _},
     prelude::*,
     *,
 };
@@ -117,13 +117,14 @@ impl Desktop {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let compact = window.viewport_size().height < px(440.);
         let panel = div()
             .flex()
             .flex_col()
             .w_full()
             .max_w(px(448.))
-            .gap_3()
-            .py_4()
+            .gap(if compact { px(7.) } else { px(18.) })
+            .py(if compact { px(8.) } else { px(20.) })
             .flex_shrink_0();
         let panel = match &self.page {
             Page::Loading => panel.child(
@@ -196,16 +197,42 @@ impl Desktop {
                 } else {
                     "Save"
                 };
-                let fingerprint = device.fingerprint();
-                let focus = self.name.read(cx).focus_handle(cx).is_focused(window);
-                panel
+                let wide = !compact && window.viewport_size().width >= px(760.);
+                let input = self.name.read(cx);
+                let focus = input.focus_handle(cx).is_focused(window);
+                let value = input.value();
+                let name = value.trim();
+                let count = name.chars().count();
+                let helper = "Choose a name you’ll recognise on other devices.";
+                let form = panel
+                    .when(wide, |form| form.w(px(340.)))
                     .child(heading(caption))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().font_weight(FontWeight::MEDIUM).child("Computer name"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Computer name"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("name-count")
+                                            .test_support()
+                                            .role(Role::Label)
+                                            .aria_value(format!("{count} of 32 characters"))
+                                            .text_size(px(13.))
+                                            .text_color(colors.muted)
+                                            .child(format!("{count} / 32")),
+                                    ),
+                            )
                             .child(
                                 Input::new(&self.name)
                                     .id("name")
@@ -216,37 +243,22 @@ impl Desktop {
                                     .when(focus, |input| input.border_2())
                                     .border_color(if focus { colors.ink } else { colors.muted }),
                             )
-                            .child(div().text_size(px(13.)).map(|hint| {
+                            .child(div().id("name-hint").text_size(px(13.)).map(|hint| {
                                 if self.save_error == Some(Error::Name) {
                                     hint.child(alert(Error::Name))
                                 } else {
-                                    hint.text_color(colors.muted)
-                                        .child("Nearby computers will see this name in Skiet.")
+                                    hint.role(Role::Label)
+                                        .aria_value(helper)
+                                        .text_color(colors.muted)
+                                        .child(helper)
                                 }
                             })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_color(colors.muted)
-                                    .text_size(px(13.))
-                                    .child("Device fingerprint"),
-                            )
-                            .child(
-                                div()
-                                    .id("fingerprint")
-                                    .test_support()
-                                    .role(Role::Label)
-                                    .aria_value(format!("Device fingerprint {fingerprint}"))
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(fingerprint),
-                            ),
-                    )
+                    );
+                let identity = device_details(device, name, wide, compact, colors, cx);
+                let actions = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .when_some(
                         self.save_error.filter(|e| *e != Error::Name),
                         |panel, error| panel.child(alert(error)),
@@ -258,7 +270,13 @@ impl Desktop {
                             .gap_2()
                             .child(
                                 Self::primary("save", action, colors, cx)
+                                    .when(first && !self.saving, |button| {
+                                        button.child(symbol(icons::ARROW, 17., colors.paper))
+                                    })
                                     .disabled(self.saving)
+                                    .when(self.saving, |button| {
+                                        button.bg(colors.subtle).text_color(colors.muted)
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_device(window, cx)
                                     })),
@@ -275,7 +293,17 @@ impl Desktop {
                                         })),
                                 )
                             }),
-                    )
+                    );
+                if wide {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(40.))
+                        .child(form.child(actions))
+                        .child(identity)
+                } else {
+                    form.child(identity).child(actions)
+                }
             }
             Page::Files(_) => unreachable!(),
         };
@@ -308,6 +336,102 @@ impl Desktop {
             self.show_files(Some(device.clone()), window, cx);
         }
     }
+}
+
+fn device_details(
+    device: &Device,
+    name: &str,
+    wide: bool,
+    compact: bool,
+    colors: Palette,
+    cx: &App,
+) -> impl IntoElement {
+    let fingerprint = device.fingerprint();
+    let hint = "Changing the name won’t change this ID.";
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .bg(colors.subtle)
+        .rounded(px(12.))
+        .px_3()
+        .py(if compact { px(6.) } else { px(12.) })
+        .when(wide, |panel| {
+            let preview = if name.is_empty() {
+                "Enter a name"
+            } else {
+                name
+            };
+            panel.w(px(316.)).p_5().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(colors.line)
+                    .pb_4()
+                    .gap_3()
+                    .child(symbol(icons::MONITOR, 34., colors.ink))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(colors.muted)
+                                    .child("Device preview"),
+                            )
+                            .child(
+                                div()
+                                    .id("preview-name")
+                                    .test_support()
+                                    .role(Role::Label)
+                                    .aria_label("Device preview")
+                                    .aria_value(preview.to_owned())
+                                    .truncate()
+                                    .text_size(px(19.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(preview.to_owned()),
+                            ),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(symbol(icons::PRINT, 19., colors.muted))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child("Device fingerprint"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("fingerprint")
+                        .test_support()
+                        .role(Role::Label)
+                        .aria_value(format!("Device fingerprint {fingerprint}"))
+                        .aria_description(hint)
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_size(px(15.))
+                        .child(fingerprint),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(colors.muted)
+                        .child(hint),
+                ),
+        )
 }
 
 fn alert(error: Error) -> impl IntoElement {
